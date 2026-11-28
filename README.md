@@ -1,22 +1,22 @@
-# Hostshift pilot MVP
+# ShiftTag pilot MVP
 
-Hostshift is a local full-stack pilot app for independent hotels to post temporary shifts and invite nearby, manually verified hospitality workers. Hotel managers use the website; workers can submit a one-time registration request from the sign-in page, then become eligible for shift invitations through the WhatsApp provider once it is configured. Worker accounts and a worker dashboard are not part of this pilot MVP.
+ShiftTag is a local full-stack pilot app for independent hotels to post temporary shifts and invite nearby, manually verified hospitality workers. Hotel managers use the website; workers can submit a one-time registration request from the sign-in page, then become eligible for shift invitations through the WhatsApp provider once it is configured. Worker accounts and a worker dashboard are not part of this pilot MVP.
 
 ## Run locally
 
 Requirements: Node.js 24 or newer and npm.
 
-1. Open a terminal in this `hostshift` folder.
+1. Open a terminal in the project folder.
 2. Copy `.env.example` to `.env.local`.
 3. Run `npm install`.
 4. Run `npm run dev` and open `http://localhost:3000`.
 
-The app stores records in `data/hostshift.sqlite` by default. The database is created and seeded on first start. Back it up before deleting or replacing it. Change `HOSTSHIFT_DB_PATH` to use another local file.
+The app stores records in `data/shifttag.sqlite` by default. If the previous `data/hostshift.sqlite` database exists and the new database does not, it is reused automatically to preserve local records. The database is created and seeded on first start. Back it up before deleting or replacing it. Change `SHIFTTAG_DB_PATH` to use another local file.
 
 ### Demo accounts
 
-- Hotel manager: `manager@hostshift.demo` / `HotelDemo!26`
-- Pilot admin: `admin@hostshift.demo` / `HostshiftDemo!26`
+- Hotel manager: `manager@shifttag.demo` / `HotelDemo!26`
+- Pilot admin: `admin@shifttag.demo` / `ShiftTagDemo!26`
 
 The `.env.example` passwords match these accounts. The UI labels simulated behavior, and seed hotel names, worker names, and the sample shift are marked as demo data. The seed locations are synthetic approximate map pins used only to exercise distance matching.
 
@@ -38,13 +38,13 @@ Workers can submit a one-time registration request from **Register as a worker**
 
 | Variable | Purpose |
 | --- | --- |
-| `HOSTSHIFT_SANDBOX` | `true` enables local demo records and simulator actions; set to `false` to disable them. Sandbox actions are disabled automatically in production. |
-| `HOSTSHIFT_DB_PATH` | SQLite file path, relative to the app folder or absolute. |
-| `HOSTSHIFT_PILOT_AREA` | Label for the single pilot area. |
-| `HOSTSHIFT_ADMIN_EMAIL` / `HOSTSHIFT_ADMIN_PASSWORD` | Initial admin account created when the database has no users. |
-| `HOSTSHIFT_DEMO_MANAGER_EMAIL` / `HOSTSHIFT_DEMO_MANAGER_PASSWORD` | Local demo hotel manager account. |
-| `HOSTSHIFT_WHATSAPP_MODE` | Only `sandbox` is implemented. No WhatsApp messages are sent externally. |
-| `HOSTSHIFT_PAYMENT_MODE` | Only `sandbox` is implemented. QR payloads are app-specific simulator data, not UPI payment requests. |
+| `SHIFTTAG_SANDBOX` | `true` enables local demo records and simulator actions; set to `false` to disable them. Sandbox actions are disabled automatically in production. |
+| `SHIFTTAG_DB_PATH` | SQLite file path, relative to the app folder or absolute. |
+| `SHIFTTAG_PILOT_AREA` | Label for the single pilot area. |
+| `SHIFTTAG_ADMIN_EMAIL` / `SHIFTTAG_ADMIN_PASSWORD` | Initial admin account created when the database has no users. |
+| `SHIFTTAG_DEMO_MANAGER_EMAIL` / `SHIFTTAG_DEMO_MANAGER_PASSWORD` | Local demo hotel manager account. |
+| `SHIFTTAG_WHATSAPP_MODE` | Only `sandbox` is implemented. No WhatsApp messages are sent externally. |
+| `SHIFTTAG_PAYMENT_MODE` | Only `sandbox` is implemented. QR payloads are app-specific simulator data, not UPI payment requests. |
 
 Changing credentials after the database is initialized does not update existing user passwords. Use the password reset flow or reset the local database only if you are comfortable losing its records.
 
@@ -64,4 +64,4 @@ Changing credentials after the database is initialized does not update existing 
 - `src/lib/db.ts` — SQLite schema, seed data, and audit logging
 - `src/lib/matching.ts` — distance and eligibility filtering
 - `src/lib/providers.ts` — WhatsApp and payment sandbox adapters
-- `src/components/hostshift-app.tsx` — hotel and admin workflows
+- `src/components/shifttag-app.tsx` — hotel and admin workflows

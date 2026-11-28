@@ -1,8 +1,9 @@
 import { db, audit, getSetting, id, nowIso, parseJson, setSetting } from "@/lib/db";
-import { authCookie, createSession, getSessionUser, makeResetToken, passwordParts, resetPassword, revokeSession, verifyPassword } from "@/lib/auth";
+import { authCookie, createSession, expiredAuthCookie, getSessionUser, makeResetToken, passwordParts, resetPassword, revokeSession, verifyPassword } from "@/lib/auth";
 import { eligibleWorkers } from "@/lib/matching";
 import { enqueueWhatsApp, logWorkerReply, makeSandboxPaymentPayload } from "@/lib/providers";
-import { randomInt } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
+import { consumeRateLimit, isSameOriginMutation, readJsonBody, type RateWindow } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,28 +12,12 @@ type User = NonNullable<ReturnType<typeof getSessionUser>>;
 
 const ok = (data: unknown, status = 200, headers?: HeadersInit) => Response.json(data, { status, headers });
 const fail = (message: string, status = 400) => ok({ error: message }, status);
-const sandbox = () => process.env.HOSTSHIFT_SANDBOX !== "false" && process.env.NODE_ENV !== "production";
+const sandbox = () => process.env.SHIFTTAG_SANDBOX !== "false" && process.env.NODE_ENV !== "production";
 const clean = (value: unknown, max = 500) => String(value ?? "").trim().slice(0, max);
 const numeric = (value: unknown, fallback = 0) => Number.isFinite(Number(value)) ? Number(value) : fallback;
-const loginWindows = new Map<string, { count: number; startedAt: number }>();
-const workerRegistrationWindows = new Map<string, { count: number; startedAt: number }>();
+const loginWindows = new Map<string, RateWindow>();
+const workerRegistrationWindows = new Map<string, RateWindow>();
 const shiftStartInstant = (date: string, time: string) => new Date(`${date}T${time}:00+05:30`).getTime();
-
-async function bodyOf(request: Request): Promise<Row> {
-  try { return await request.json() as Row; } catch { return {}; }
-}
-
-function sameOrigin(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return true;
-  try {
-    const originHost = new URL(origin).host.toLowerCase();
-    const requestUrlHost = new URL(request.url).host.toLowerCase();
-    const hostHeader = request.headers.get("host")?.trim().toLowerCase();
-    const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0].trim().toLowerCase();
-    return [hostHeader, forwardedHost, requestUrlHost].filter(Boolean).includes(originHost);
-  } catch { return false; }
-}
 
 function requireUser(request: Request, roles: Array<"admin" | "hotel_manager">): User | Response {
   const user = getSessionUser(request);
@@ -75,8 +60,13 @@ function overtimeFor(assignment: Row, actualHours: number): { overtimeHours: num
 async function handle(request: Request): Promise<Response> {
   const method = request.method.toUpperCase();
   const path = new URL(request.url).pathname.replace(/^\/api\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
-  const input = ["POST", "PATCH", "PUT", "DELETE"].includes(method) ? await bodyOf(request) : {};
-  if (input && !sameOrigin(request)) return fail("Request origin could not be verified.", 403);
+  let input: Row = {};
+  if (["POST", "PATCH", "PUT", "DELETE"].includes(method)) {
+    const parsed = await readJsonBody(request);
+    if (!parsed.ok) return fail(parsed.message, parsed.status);
+    input = parsed.value;
+    if (!isSameOriginMutation(request)) return fail("Request origin could not be verified.", 403);
+  }
 
   if (method === "GET" && path.join("/") === "session") {
     const supportedRoles = parseJson<string[]>(getSetting("supported_roles", JSON.stringify(["Banquet Server", "Housekeeping Attendant", "Kitchen Assistant", "Restaurant Service", "Front Desk Assistant"])), []);
@@ -86,18 +76,19 @@ async function handle(request: Request): Promise<Response> {
   if (method === "POST" && path.join("/") === "auth/login") {
     const email = clean(input.email, 200).toLowerCase();
     const password = String(input.password ?? "");
-    if (!email || password.length < 1) return fail("Enter your email and password.");
-    const remote = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
-    const attemptKey = `${remote}:${email}`;
-    const window = loginWindows.get(attemptKey);
-    if (window && Date.now() - window.startedAt < 15 * 60_000 && window.count >= 8) return fail("Too many sign-in attempts. Try again in 15 minutes.", 429);
-    if (!window || Date.now() - window.startedAt >= 15 * 60_000) loginWindows.set(attemptKey, { count: 1, startedAt: Date.now() });
-    else window.count += 1;
+    if (!email || password.length < 1 || password.length > 256) return fail("Enter your email and password.");
+    const accountKey = createHash("sha256").update(email).digest("hex");
+    const allowed = consumeRateLimit(loginWindows, accountKey, 8, 15 * 60_000);
+    const window = loginWindows.get(accountKey);
+    if (!allowed) return fail("Too many sign-in attempts. Try again in 15 minutes.", 429);
     const user = db.prepare("SELECT * FROM users WHERE email=?").get(email) as Row | undefined;
-    if (!user || !verifyPassword(password, user.password_salt, user.password_hash)) return fail("Email or password is incorrect.", 401);
+    if (!user || !verifyPassword(password, user.password_salt, user.password_hash)) {
+      if (window?.count === 8) audit(null, "login_throttled", "auth_attempt", accountKey.slice(0, 24));
+      return fail("Email or password is incorrect.", 401);
+    }
     if (user.status === "pending") return fail("Your hotel access request is still awaiting pilot team approval.", 403);
     if (user.status !== "active") return fail("Email or password is incorrect.", 401);
-    loginWindows.delete(attemptKey);
+    loginWindows.delete(accountKey);
     const token = createSession(user.id);
     audit(user.id, "sign_in", "user", user.id);
     return ok({ user: { id: user.id, email: user.email, name: user.name, role: user.role, hotel_id: user.hotel_id } }, 200, { "Set-Cookie": authCookie(token) });
@@ -107,8 +98,7 @@ async function handle(request: Request): Promise<Response> {
     const user = getSessionUser(request);
     if (user) audit(user.id, "sign_out", "user", user.id);
     revokeSession(request);
-    const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-    return ok({ ok: true }, 200, { "Set-Cookie": `hostshift_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}` });
+    return ok({ ok: true }, 200, { "Set-Cookie": expiredAuthCookie() });
   }
 
   if (method === "POST" && path.join("/") === "auth/forgot") {
@@ -125,7 +115,7 @@ async function handle(request: Request): Promise<Response> {
   if (method === "POST" && path.join("/") === "auth/reset") {
     const token = clean(input.token, 500);
     const password = String(input.password ?? "");
-    if (password.length < 10) return fail("Use a password with at least 10 characters.");
+    if (password.length < 10 || password.length > 256) return fail("Use a password between 10 and 256 characters.");
     if (!resetPassword(token, password)) return fail("This reset link is invalid or expired.", 400);
     return ok({ ok: true, message: "Password changed. Sign in with your new password." });
   }
@@ -139,7 +129,7 @@ async function handle(request: Request): Promise<Response> {
     const area = clean(input.area, 100);
     const password = String(input.password ?? "");
     if (!hotelName || !managerName || !email.includes("@") || !phone || !city || !area || !password) return fail("Complete all required hotel, manager, and password details.");
-    if (password.length < 10) return fail("Choose a password with at least 10 characters.");
+    if (password.length < 10 || password.length > 256) return fail("Choose a password between 10 and 256 characters.");
     const existing = db.prepare("SELECT id FROM access_requests WHERE email=? AND status='pending'").get(email);
     if (existing) return fail("An access request for this email is already under review.", 409);
     if (db.prepare("SELECT id FROM users WHERE email=?").get(email)) return fail("An account already exists with this business email. Sign in or use a different email.", 409);
@@ -186,11 +176,8 @@ async function handle(request: Request): Promise<Response> {
       return fail("Add a valid approximate map pin near your area. Do not enter your home address.");
     }
     if (!Number.isFinite(radiusKm) || radiusKm < 1 || radiusKm > 100) return fail("Choose a travel radius between 1 and 100 km.");
-    const remote = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
-    const rate = workerRegistrationWindows.get(remote);
-    if (rate && Date.now() - rate.startedAt < 60 * 60_000 && rate.count >= 5) return fail("Too many registration requests. Try again in an hour.", 429);
-    if (!rate || Date.now() - rate.startedAt >= 60 * 60_000) workerRegistrationWindows.set(remote, { count: 1, startedAt: Date.now() });
-    else rate.count += 1;
+    const registrationKey = createHash("sha256").update(phone).digest("hex");
+    if (!consumeRateLimit(workerRegistrationWindows, registrationKey, 5, 60 * 60_000)) return fail("Too many registration requests for this number. Try again in an hour.", 429);
     const workerId = id();
     const at = nowIso();
     try {
@@ -616,7 +603,7 @@ async function handle(request: Request): Promise<Response> {
     db.prepare("INSERT INTO disputes(id,assignment_id,reported_by,category,description,status,created_at,updated_at) VALUES(?,?,?,'no_show',?,'open',?,?)")
       .run(disputeId, assignment.id, auth.name, description, at, at);
     db.prepare("UPDATE assignments SET status='no_show_review' WHERE id=?").run(assignment.id);
-    enqueueWhatsApp(assignment.worker_id, assignment.shift_id, `The hotel reports you have not arrived for your ${assignment.role} shift. Please contact the hotel or Hostshift pilot team to respond. No no-show decision is final yet. Simulated only.`);
+    enqueueWhatsApp(assignment.worker_id, assignment.shift_id, `The hotel reports you have not arrived for your ${assignment.role} shift. Please contact the hotel or ShiftTag pilot team to respond. No no-show decision is final yet. Simulated only.`);
     audit(auth.id, "report_possible_no_show", "assignment", assignment.id, "Worker response requested before any no-show decision.");
     return ok({ ok: true, disputeId }, 201);
   }
@@ -787,15 +774,22 @@ async function handle(request: Request): Promise<Response> {
   return fail("Route not found.", 404);
 }
 
-async function route(request: Request): Promise<Response> {
-  try { return await handle(request); }
-  catch (error) {
-    console.error("Hostshift API error", error);
-    const message = error instanceof Error ? error.message : "Unexpected server error.";
-    return fail(message.includes("UNIQUE constraint") ? "That record already exists." : "The request could not be completed.", 500);
+async function routeWithHeaders(request: Request): Promise<Response> {
+  const requestId = randomUUID();
+  let response: Response;
+  try {
+    response = await handle(request);
+  } catch (error) {
+    const isDuplicate = error instanceof Error && error.message.includes("UNIQUE constraint");
+    console.error("ShiftTag API request failed", { requestId, errorType: error instanceof Error ? error.name : "unknown" });
+    response = fail(isDuplicate ? "That record already exists." : "The request could not be completed.", 500);
   }
+  const headers = new Headers(response.headers);
+  headers.set("X-Request-ID", requestId);
+  headers.set("Cache-Control", "no-store");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-export const GET = route;
-export const POST = route;
-export const PATCH = route;
+export const GET = routeWithHeaders;
+export const POST = routeWithHeaders;
+export const PATCH = routeWithHeaders;

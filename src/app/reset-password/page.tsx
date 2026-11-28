@@ -1,5 +1,5 @@
-import HostshiftApp from "@/components/hostshift-app";
+import ShiftTagApp from "@/components/shifttag-app";
 
 export default function ResetPasswordPage() {
-  return <HostshiftApp />;
+  return <ShiftTagApp />;
 }

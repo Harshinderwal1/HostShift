@@ -3,7 +3,16 @@ import { randomBytes, randomUUID, scryptSync } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-const dbPath = path.resolve(process.cwd(), process.env.HOSTSHIFT_DB_PATH || "data/hostshift.sqlite");
+const defaultDbPath = path.resolve(process.cwd(), "data/shifttag.sqlite");
+const legacyDbPath = path.resolve(process.cwd(), "data/hostshift.sqlite");
+const configuredDbPath = process.env.SHIFTTAG_DB_PATH;
+const dbPath = configuredDbPath
+  ? path.resolve(process.cwd(), configuredDbPath)
+  : fs.existsSync(defaultDbPath)
+    ? defaultDbPath
+    : fs.existsSync(legacyDbPath)
+      ? legacyDbPath
+      : defaultDbPath;
 fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
 export const db = new DatabaseSync(dbPath, { timeout: 10_000 });
@@ -217,19 +226,19 @@ export const hashSecret = (value: string, salt: string) => scryptSync(value, sal
 function seed(): void {
   const count = Number((db.prepare("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n);
   if (count > 0) return;
-  const demoMode = process.env.NODE_ENV !== "production" && process.env.HOSTSHIFT_SANDBOX !== "false";
-  const adminPassword = process.env.HOSTSHIFT_ADMIN_PASSWORD || (process.env.NODE_ENV === "production" ? "" : "HostshiftDemo!26");
-  if (!adminPassword) throw new Error("HOSTSHIFT_ADMIN_PASSWORD is required for the first production admin.");
-  const managerPassword = process.env.HOSTSHIFT_DEMO_MANAGER_PASSWORD || (process.env.NODE_ENV === "production" ? "" : "HotelDemo!26");
+  const demoMode = process.env.NODE_ENV !== "production" && process.env.SHIFTTAG_SANDBOX !== "false";
+  const adminPassword = process.env.SHIFTTAG_ADMIN_PASSWORD || (process.env.NODE_ENV === "production" ? "" : "ShiftTagDemo!26");
+  if (!adminPassword) throw new Error("SHIFTTAG_ADMIN_PASSWORD is required for the first production admin.");
+  const managerPassword = process.env.SHIFTTAG_DEMO_MANAGER_PASSWORD || (process.env.NODE_ENV === "production" ? "" : "HotelDemo!26");
   const at = nowIso();
   const addUser = (email: string, name: string, role: string, hotelId: string | null, password: string) => {
     const salt = randomBytes(16).toString("hex");
     db.prepare("INSERT INTO users(id,email,name,role,hotel_id,password_hash,password_salt,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)")
       .run(id(), email, name, role, hotelId, hashSecret(password, salt), salt, "active", at);
   };
-  addUser(process.env.HOSTSHIFT_ADMIN_EMAIL || "admin@hostshift.demo", "Hostshift Pilot Admin", "admin", null, adminPassword);
+  addUser(process.env.SHIFTTAG_ADMIN_EMAIL || "admin@shifttag.demo", "ShiftTag Pilot Admin", "admin", null, adminPassword);
   if (!demoMode) return;
-  const pilotArea = process.env.HOSTSHIFT_PILOT_AREA || "Pilot Demo Area";
+  const pilotArea = process.env.SHIFTTAG_PILOT_AREA || "Pilot Demo Area";
   const hotels = [
     { id: "hotel_demo_1", name: "Demo · The Olive Hotel", area: "Central", lat: 28.6139, lng: 77.2090 },
     { id: "hotel_demo_2", name: "Demo · Maple Courtyard", area: "North Quarter", lat: 28.6500, lng: 77.2200 },
@@ -237,9 +246,9 @@ function seed(): void {
   ];
   for (const hotel of hotels) {
     db.prepare("INSERT INTO hotels(id,name,city,area,address,latitude,longitude,status,manager_name,contact_email,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
-      .run(hotel.id, hotel.name, pilotArea, hotel.area, `${hotel.area}, ${pilotArea}`, hotel.lat, hotel.lng, "approved", "Demo Manager", "manager@hostshift.demo", at);
+      .run(hotel.id, hotel.name, pilotArea, hotel.area, `${hotel.area}, ${pilotArea}`, hotel.lat, hotel.lng, "approved", "Demo Manager", "manager@shifttag.demo", at);
   }
-  if (managerPassword) addUser(process.env.HOSTSHIFT_DEMO_MANAGER_EMAIL || "manager@hostshift.demo", "Demo · Aarav Mehta", "hotel_manager", hotels[0].id, managerPassword);
+  if (managerPassword) addUser(process.env.SHIFTTAG_DEMO_MANAGER_EMAIL || "manager@shifttag.demo", "Demo · Aarav Mehta", "hotel_manager", hotels[0].id, managerPassword);
   const workers = [
     ["w_demo_1", "Demo · Priya Sharma", "+919800000101", "Central", 28.6160, 77.2110, 10, ["Banquet Server", "Restaurant Service"], ["Guest service", "Food safety"]],
     ["w_demo_2", "Demo · Rohan Singh", "+919800000102", "North Quarter", 28.6380, 77.2150, 12, ["Kitchen Assistant", "Banquet Server"], ["Food preparation", "Service"]],
