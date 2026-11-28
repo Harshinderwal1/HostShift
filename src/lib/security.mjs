@@ -1,10 +1,6 @@
 export const MAX_API_BODY_BYTES = 64 * 1024;
 
-export type JsonBodyResult =
-  | { ok: true; value: Record<string, unknown> }
-  | { ok: false; status: 400 | 413 | 415; message: string };
-
-export async function readJsonBody(request: Request, maxBytes = MAX_API_BODY_BYTES): Promise<JsonBodyResult> {
+export async function readJsonBody(request, maxBytes = MAX_API_BODY_BYTES) {
   const declaredLength = Number(request.headers.get("content-length"));
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     return { ok: false, status: 413, message: "Request body is too large." };
@@ -12,7 +8,7 @@ export async function readJsonBody(request: Request, maxBytes = MAX_API_BODY_BYT
 
   if (!request.body) return { ok: true, value: {} };
   const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
+  const chunks = [];
   let total = 0;
 
   try {
@@ -31,7 +27,8 @@ export async function readJsonBody(request: Request, maxBytes = MAX_API_BODY_BYT
   }
 
   if (!total) return { ok: true, value: {} };
-  if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
+  const mediaType = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+  if (mediaType !== "application/json") {
     return { ok: false, status: 415, message: "Content-Type must be application/json." };
   }
 
@@ -43,17 +40,17 @@ export async function readJsonBody(request: Request, maxBytes = MAX_API_BODY_BYT
   }
 
   try {
-    const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return { ok: false, status: 400, message: "Request body must be a JSON object." };
     }
-    return { ok: true, value: parsed as Record<string, unknown> };
+    return { ok: true, value: parsed };
   } catch {
     return { ok: false, status: 400, message: "Request body must contain valid JSON." };
   }
 }
 
-export function isSameOriginMutation(request: Request): boolean {
+export function isSameOriginMutation(request) {
   const origin = request.headers.get("origin");
   if (!origin) return false;
   try {
@@ -63,16 +60,7 @@ export function isSameOriginMutation(request: Request): boolean {
   }
 }
 
-export type RateWindow = { count: number; startedAt: number };
-
-export function consumeRateLimit(
-  windows: Map<string, RateWindow>,
-  key: string,
-  limit: number,
-  windowMs: number,
-  now = Date.now(),
-  maxKeys = 10_000,
-): boolean {
+export function consumeRateLimit(windows, key, limit, windowMs, now = Date.now(), maxKeys = 10_000) {
   for (const [storedKey, window] of windows) {
     if (now - window.startedAt >= windowMs) windows.delete(storedKey);
   }

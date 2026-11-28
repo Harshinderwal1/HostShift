@@ -1,6 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { consumeRateLimit, isSameOriginMutation, readJsonBody } from "../src/lib/security.ts";
+import { scryptSync } from "node:crypto";
+import { passwordParts, verifyPassword } from "../src/lib/password.mjs";
+import { consumeRateLimit, isSameOriginMutation, readJsonBody } from "../src/lib/security.mjs";
+
+test("password hashing uses Argon2id and verifies correct and incorrect passwords", async () => {
+  const generated = await passwordParts("correct horse battery staple");
+  assert.equal(generated.algorithm, "argon2id");
+  assert.equal(await verifyPassword("correct horse battery staple", generated.salt, generated.hash, generated.algorithm), true);
+  assert.equal(await verifyPassword("wrong password", generated.salt, generated.hash, generated.algorithm), false);
+});
+
+test("legacy scrypt hashes remain verifiable for sign-in migration", async () => {
+  const salt = "aabbccddeeff00112233445566778899";
+  const hash = scryptSync("legacy password", salt, 64).toString("hex");
+  assert.equal(await verifyPassword("legacy password", salt, hash), true);
+  assert.equal(await verifyPassword("wrong password", salt, hash), false);
+});
 
 test("bounded JSON reader accepts an object within the configured size", async () => {
   const request = new Request("https://shift.example/api/test", {

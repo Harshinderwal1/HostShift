@@ -3,7 +3,7 @@ import { authCookie, createSession, expiredAuthCookie, getSessionUser, makeReset
 import { eligibleWorkers } from "@/lib/matching";
 import { enqueueWhatsApp, logWorkerReply, makeSandboxPaymentPayload } from "@/lib/providers";
 import { createHash, randomInt, randomUUID } from "node:crypto";
-import { consumeRateLimit, isSameOriginMutation, readJsonBody, type RateWindow } from "@/lib/security";
+import { consumeRateLimit, isSameOriginMutation, readJsonBody, type RateWindow } from "@/lib/security.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -82,12 +82,17 @@ async function handle(request: Request): Promise<Response> {
     const window = loginWindows.get(accountKey);
     if (!allowed) return fail("Too many sign-in attempts. Try again in 15 minutes.", 429);
     const user = db.prepare("SELECT * FROM users WHERE email=?").get(email) as Row | undefined;
-    if (!user || !verifyPassword(password, user.password_salt, user.password_hash)) {
+    if (!user || !await verifyPassword(password, user.password_salt, user.password_hash, user.password_algo)) {
       if (window?.count === 8) audit(null, "login_throttled", "auth_attempt", accountKey.slice(0, 24));
       return fail("Email or password is incorrect.", 401);
     }
     if (user.status === "pending") return fail("Your hotel access request is still awaiting pilot team approval.", 403);
     if (user.status !== "active") return fail("Email or password is incorrect.", 401);
+    if (user.password_algo !== "argon2id") {
+      const upgraded = await passwordParts(password);
+      db.prepare("UPDATE users SET password_hash=?,password_salt=?,password_algo=? WHERE id=?")
+        .run(upgraded.hash, upgraded.salt, upgraded.algorithm, user.id);
+    }
     loginWindows.delete(accountKey);
     const token = createSession(user.id);
     audit(user.id, "sign_in", "user", user.id);
@@ -105,7 +110,7 @@ async function handle(request: Request): Promise<Response> {
     const email = clean(input.email, 200).toLowerCase();
     const user = db.prepare("SELECT id FROM users WHERE email=? AND status='active'").get(email) as Row | undefined;
     const response: Row = { ok: true, message: "If an approved account exists, password reset instructions are ready." };
-    if (user && sandbox()) {
+    if (user && sandbox() && process.env.SHIFTTAG_SANDBOX_RESET_LINKS === "true") {
       const token = makeResetToken(user.id);
       response.sandboxResetUrl = `/reset-password?token=${encodeURIComponent(token)}`;
     }
@@ -116,7 +121,7 @@ async function handle(request: Request): Promise<Response> {
     const token = clean(input.token, 500);
     const password = String(input.password ?? "");
     if (password.length < 10 || password.length > 256) return fail("Use a password between 10 and 256 characters.");
-    if (!resetPassword(token, password)) return fail("This reset link is invalid or expired.", 400);
+    if (!await resetPassword(token, password)) return fail("This reset link is invalid or expired.", 400);
     return ok({ ok: true, message: "Password changed. Sign in with your new password." });
   }
 
@@ -135,14 +140,14 @@ async function handle(request: Request): Promise<Response> {
     if (db.prepare("SELECT id FROM users WHERE email=?").get(email)) return fail("An account already exists with this business email. Sign in or use a different email.", 409);
     const requestId = id();
     const userId = id();
-    const { salt, hash } = passwordParts(password);
+    const { salt, hash, algorithm } = await passwordParts(password);
     const at = nowIso();
     try {
       db.exec("BEGIN IMMEDIATE");
       db.prepare("INSERT INTO access_requests(id,hotel_name,city,area,address,manager_name,email,phone,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
         .run(requestId, hotelName, city, area, clean(input.address, 240), managerName, email, phone, "pending", at);
-      db.prepare("INSERT INTO users(id,email,name,role,hotel_id,password_hash,password_salt,status,created_at) VALUES(?,?,?,'hotel_manager',NULL,?,?, 'pending',?)")
-        .run(userId, email, managerName, hash, salt, at);
+      db.prepare("INSERT INTO users(id,email,name,role,hotel_id,password_hash,password_salt,password_algo,status,created_at) VALUES(?,?,?,'hotel_manager',NULL,?,?,?, 'pending',?)")
+        .run(userId, email, managerName, hash, salt, algorithm, at);
       db.exec("COMMIT");
     } catch (error) {
       try { db.exec("ROLLBACK"); } catch { /* no transaction remained open */ }
@@ -639,8 +644,8 @@ async function handle(request: Request): Promise<Response> {
     const latitude = Number(input.latitude);
     const longitude = Number(input.longitude);
     if (String(input.latitude ?? "").trim() === "" || String(input.longitude ?? "").trim() === "" || !Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) return fail("Enter valid approximate hotel coordinates before approving.");
-    let legacyCredentials: { salt: string; hash: string } | null = null;
-    if (!managerSetPassword) legacyCredentials = passwordParts(`Invite-${id().slice(0, 8)}!`);
+    let legacyCredentials: Awaited<ReturnType<typeof passwordParts>> | null = null;
+    if (!managerSetPassword) legacyCredentials = await passwordParts(`Invite-${id().slice(0, 8)}!`);
     try {
       db.exec("BEGIN IMMEDIATE");
       db.prepare("INSERT INTO hotels(id,name,city,area,address,latitude,longitude,status,manager_name,contact_email,created_at) VALUES(?,?,?,?,?,?,?,'approved',?,?,?)")
@@ -649,8 +654,8 @@ async function handle(request: Request): Promise<Response> {
         db.prepare("UPDATE users SET name=?,hotel_id=?,status='active' WHERE id=? AND status='pending'")
           .run(requestRow.manager_name, hotelId, userId);
       } else {
-        db.prepare("INSERT INTO users(id,email,name,role,hotel_id,password_hash,password_salt,status,created_at) VALUES(?,?,?,'hotel_manager',?,?,?,'active',?)")
-          .run(userId, requestRow.email, requestRow.manager_name, hotelId, legacyCredentials!.hash, legacyCredentials!.salt, at);
+        db.prepare("INSERT INTO users(id,email,name,role,hotel_id,password_hash,password_salt,password_algo,status,created_at) VALUES(?,?,?,'hotel_manager',?,?,?,?,'active',?)")
+          .run(userId, requestRow.email, requestRow.manager_name, hotelId, legacyCredentials!.hash, legacyCredentials!.salt, legacyCredentials!.algorithm, at);
       }
       db.prepare("UPDATE access_requests SET status='approved',reviewed_at=?,reviewed_by=? WHERE id=? AND status='pending'").run(at, auth.id, requestRow.id);
       audit(auth.id, "approve_hotel", "hotel", hotelId, `Approved access request ${requestRow.id}.`);

@@ -4,7 +4,7 @@ ShiftTag is a local full-stack pilot app for independent hotels to post temporar
 
 ## Run locally
 
-Requirements: Node.js 24 or newer and npm.
+Requirements: Node.js 24.7 or newer and npm. Password hashing uses Node.js's built-in Argon2id API.
 
 1. Open a terminal in the project folder.
 2. Copy `.env.example` to `.env.local`.
@@ -39,6 +39,7 @@ Workers can submit a one-time registration request from **Register as a worker**
 | Variable | Purpose |
 | --- | --- |
 | `SHIFTTAG_SANDBOX` | `true` enables local demo records and simulator actions; set to `false` to disable them. Sandbox actions are disabled automatically in production. |
+| `SHIFTTAG_SANDBOX_RESET_LINKS` | `true` shows password reset links in the local sandbox UI. Keep `false` on any shared or network-accessible environment. |
 | `SHIFTTAG_DB_PATH` | SQLite file path, relative to the app folder or absolute. |
 | `SHIFTTAG_PILOT_AREA` | Label for the single pilot area. |
 | `SHIFTTAG_ADMIN_EMAIL` / `SHIFTTAG_ADMIN_PASSWORD` | Initial admin account created when the database has no users. |
@@ -56,7 +57,7 @@ Changing credentials after the database is initialized does not update existing 
 - Overtime is calculated as hours above the scheduled shift length, paid at the shift's base hourly equivalent (fixed shift pay divided by scheduled hours). The hotel and worker must both confirm the recorded total before payment.
 - SQLite is appropriate for this single-process local pilot. Use a managed database and deployment-specific session/rate-limit storage before serving multiple production instances.
 - The seed is created only for a new non-production database with sandbox enabled. For a real pilot, set the actual pilot area, configure a provider, replace demo credentials, and review compensation, tax, privacy, and employment terms with qualified advisors before launch.
-- Password reset links are shown in the sandbox UI; no email or SMS delivery provider is configured.
+- No email or SMS delivery provider is configured. To display test reset links locally, set `SHIFTTAG_SANDBOX_RESET_LINKS=true` in `.env.local`; leave it disabled on shared or network-accessible environments.
 
 ## Project layout
 

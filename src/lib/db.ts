@@ -1,13 +1,14 @@
 import { DatabaseSync } from "node:sqlite";
-import { randomBytes, randomUUID, scryptSync } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { passwordParts } from "@/lib/password.mjs";
 
 const defaultDbPath = path.resolve(process.cwd(), "data/shifttag.sqlite");
 const legacyDbPath = path.resolve(process.cwd(), "data/hostshift.sqlite");
 const configuredDbPath = process.env.SHIFTTAG_DB_PATH;
 const dbPath = configuredDbPath
-  ? path.resolve(process.cwd(), configuredDbPath)
+  ? path.resolve(/* turbopackIgnore: true */ process.cwd(), configuredDbPath)
   : fs.existsSync(defaultDbPath)
     ? defaultDbPath
     : fs.existsSync(legacyDbPath)
@@ -39,6 +40,7 @@ db.exec(`
     hotel_id TEXT REFERENCES hotels(id),
     password_hash TEXT NOT NULL,
     password_salt TEXT NOT NULL,
+    password_algo TEXT NOT NULL DEFAULT 'scrypt',
     status TEXT NOT NULL DEFAULT 'active',
     created_at TEXT NOT NULL
   );
@@ -208,6 +210,9 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_messages_worker_created ON messages(worker_id, created_at);
 `);
 
+const userColumns = new Set((db.prepare("PRAGMA table_info(users)").all() as Array<{ name: string }>).map((column) => column.name));
+if (!userColumns.has("password_algo")) db.exec("ALTER TABLE users ADD COLUMN password_algo TEXT NOT NULL DEFAULT 'scrypt'");
+
 const assignmentColumns = new Set((db.prepare("PRAGMA table_info(assignments)").all() as Array<{ name: string }>).map((column) => column.name));
 if (!assignmentColumns.has("scheduled_hours")) db.exec("ALTER TABLE assignments ADD COLUMN scheduled_hours REAL NOT NULL DEFAULT 0");
 if (!assignmentColumns.has("overtime_hours")) db.exec("ALTER TABLE assignments ADD COLUMN overtime_hours REAL NOT NULL DEFAULT 0");
@@ -221,9 +226,7 @@ export const id = () => randomUUID();
 export const parseJson = <T,>(value: string | null | undefined, fallback: T): T => {
   try { return value ? JSON.parse(value) as T : fallback; } catch { return fallback; }
 };
-export const hashSecret = (value: string, salt: string) => scryptSync(value, salt, 64).toString("hex");
-
-function seed(): void {
+async function seed(): Promise<void> {
   const count = Number((db.prepare("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n);
   if (count > 0) return;
   const demoMode = process.env.NODE_ENV !== "production" && process.env.SHIFTTAG_SANDBOX !== "false";
@@ -231,12 +234,12 @@ function seed(): void {
   if (!adminPassword) throw new Error("SHIFTTAG_ADMIN_PASSWORD is required for the first production admin.");
   const managerPassword = process.env.SHIFTTAG_DEMO_MANAGER_PASSWORD || (process.env.NODE_ENV === "production" ? "" : "HotelDemo!26");
   const at = nowIso();
-  const addUser = (email: string, name: string, role: string, hotelId: string | null, password: string) => {
-    const salt = randomBytes(16).toString("hex");
-    db.prepare("INSERT INTO users(id,email,name,role,hotel_id,password_hash,password_salt,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)")
-      .run(id(), email, name, role, hotelId, hashSecret(password, salt), salt, "active", at);
+  const addUser = async (email: string, name: string, role: string, hotelId: string | null, password: string) => {
+    const { salt, hash, algorithm } = await passwordParts(password);
+    db.prepare("INSERT INTO users(id,email,name,role,hotel_id,password_hash,password_salt,password_algo,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
+      .run(id(), email, name, role, hotelId, hash, salt, algorithm, "active", at);
   };
-  addUser(process.env.SHIFTTAG_ADMIN_EMAIL || "admin@shifttag.demo", "ShiftTag Pilot Admin", "admin", null, adminPassword);
+  await addUser(process.env.SHIFTTAG_ADMIN_EMAIL || "admin@shifttag.demo", "ShiftTag Pilot Admin", "admin", null, adminPassword);
   if (!demoMode) return;
   const pilotArea = process.env.SHIFTTAG_PILOT_AREA || "Pilot Demo Area";
   const hotels = [
@@ -248,7 +251,7 @@ function seed(): void {
     db.prepare("INSERT INTO hotels(id,name,city,area,address,latitude,longitude,status,manager_name,contact_email,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
       .run(hotel.id, hotel.name, pilotArea, hotel.area, `${hotel.area}, ${pilotArea}`, hotel.lat, hotel.lng, "approved", "Demo Manager", "manager@shifttag.demo", at);
   }
-  if (managerPassword) addUser(process.env.SHIFTTAG_DEMO_MANAGER_EMAIL || "manager@shifttag.demo", "Demo · Aarav Mehta", "hotel_manager", hotels[0].id, managerPassword);
+  if (managerPassword) await addUser(process.env.SHIFTTAG_DEMO_MANAGER_EMAIL || "manager@shifttag.demo", "Demo · Aarav Mehta", "hotel_manager", hotels[0].id, managerPassword);
   const workers = [
     ["w_demo_1", "Demo · Priya Sharma", "+919800000101", "Central", 28.6160, 77.2110, 10, ["Banquet Server", "Restaurant Service"], ["Guest service", "Food safety"]],
     ["w_demo_2", "Demo · Rohan Singh", "+919800000102", "North Quarter", 28.6380, 77.2150, 12, ["Kitchen Assistant", "Banquet Server"], ["Food preparation", "Service"]],
@@ -279,7 +282,7 @@ function seed(): void {
   for (const [key, value] of Object.entries(defaults)) set.run(key, value);
 }
 
-seed();
+await seed();
 
 export function audit(actorId: string | null, action: string, entityType: string, entityId: string, reason = ""): void {
   db.prepare("INSERT INTO audit_logs(id,actor_user_id,action,entity_type,entity_id,reason,created_at) VALUES(?,?,?,?,?,?,?)")

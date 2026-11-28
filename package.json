@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test:security": "node --experimental-strip-types --test tests/security.test.mjs"
+    "test:security": "node --test tests/security.test.mjs",
+    "test:security:integration": "node --test tests/security-api.integration.mjs"
   },
   "dependencies": {
     "next": "^16.4.6",

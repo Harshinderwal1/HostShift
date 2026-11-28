@@ -1,5 +1,8 @@
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { db, hashSecret, id, nowIso } from "@/lib/db";
+import { createHash, randomBytes } from "node:crypto";
+import { db, id, nowIso } from "@/lib/db";
+import { passwordParts, verifyPassword } from "@/lib/password.mjs";
+
+export { passwordParts, verifyPassword };
 
 export type SessionUser = {
   id: string;
@@ -14,17 +17,6 @@ export type SessionUser = {
 const COOKIE = process.env.NODE_ENV === "production" ? "__Host-shifttag_session" : "shifttag_session";
 const SESSION_TTL_SECONDS = 12 * 60 * 60;
 const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
-
-export function passwordParts(password: string): { salt: string; hash: string } {
-  const salt = randomBytes(16).toString("hex");
-  return { salt, hash: scryptSync(password, salt, 64).toString("hex") };
-}
-
-export function verifyPassword(password: string, salt: string, expected: string): boolean {
-  const actual = Buffer.from(hashSecret(password, salt), "hex");
-  const target = Buffer.from(expected, "hex");
-  return actual.length === target.length && timingSafeEqual(actual, target);
-}
 
 export function createSession(userId: string): string {
   const token = randomBytes(32).toString("base64url");
@@ -70,20 +62,22 @@ export function makeResetToken(userId: string): string {
   return token;
 }
 
-export function resetPassword(token: string, password: string): boolean {
+export async function resetPassword(token: string, password: string): Promise<boolean> {
   const row = db.prepare("SELECT user_id FROM reset_tokens WHERE token_hash=? AND used=0 AND expires_at>? ")
     .get(hashToken(token), nowIso()) as { user_id: string } | undefined;
   if (!row) return false;
-  const { salt, hash } = passwordParts(password);
+  const { salt, hash, algorithm } = await passwordParts(password);
   db.exec("BEGIN IMMEDIATE");
   try {
-    const used = db.prepare("UPDATE reset_tokens SET used=1 WHERE token_hash=? AND used=0 AND expires_at>?")
-      .run(hashToken(token), nowIso());
+    const used = db.prepare("UPDATE reset_tokens SET used=1 WHERE token_hash=? AND user_id=? AND used=0 AND expires_at>?")
+      .run(hashToken(token), row.user_id, nowIso());
     if (!used.changes) {
       db.exec("ROLLBACK");
       return false;
     }
-    db.prepare("UPDATE users SET password_hash=?,password_salt=? WHERE id=?").run(hash, salt, row.user_id);
+    db.prepare("UPDATE users SET password_hash=?,password_salt=?,password_algo=? WHERE id=?")
+      .run(hash, salt, algorithm, row.user_id);
+    db.prepare("UPDATE reset_tokens SET used=1 WHERE user_id=?").run(row.user_id);
     db.prepare("DELETE FROM sessions WHERE user_id=?").run(row.user_id);
     db.exec("COMMIT");
     return true;

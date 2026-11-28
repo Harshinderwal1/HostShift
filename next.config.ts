@@ -2,6 +2,9 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   serverExternalPackages: [],
+  outputFileTracingExcludes: {
+    "/*": ["./data/**", "./.env*", "./README.md", "./AGENTS.md", "./SECURITY*.md", "./tests/**", "./tsconfig.tsbuildinfo"],
+  },
   async headers() {
     const securityHeaders = [
       { key: "X-Content-Type-Options", value: "nosniff" },
